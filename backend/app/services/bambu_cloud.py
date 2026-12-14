@@ -12,6 +12,8 @@ from datetime import datetime, timezone
 
 import httpx
 
+from backend.app.utils.cloud_preset_setting import cloud_preset_setting
+
 logger = logging.getLogger(__name__)
 
 BAMBU_API_BASE = "https://api.bambulab.com"
@@ -988,7 +990,9 @@ class BambuCloudService:
             # Use provided settings directly (complete replacement, not merge)
             # This allows the frontend to edit the full settings JSON
             if setting is not None:
-                updated_setting = setting.copy()
+                # A pasted preset file as Bambu Studio uploads it (lists, header, inherits):
+                # Bambu Cloud refused it with 422, and a list filament_settings_id broke the name below.
+                updated_setting = cloud_preset_setting(preset_type, current.get("base_id", ""), setting)
             else:
                 updated_setting = current.get("setting", {}).copy()
 

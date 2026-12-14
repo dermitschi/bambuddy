@@ -72,3 +72,55 @@ def test_what_the_dialog_fields_send_is_unchanged():
         "filament_settings_id": '"N"',
     }
     assert cloud_preset_setting("filament", "GFSL96_06", typed) == typed
+
+
+async def test_an_edit_with_a_pasted_studio_file_is_sent_as_bambu_studio_would():
+    """Editing a preset and pasting a Bambu Studio file: a list filament_settings_id
+    crashed the name lookup (500), and the lists and header were refused (422)."""
+    import json
+
+    import httpx
+
+    from backend.app.services.bambu_cloud import BambuCloudService
+
+    detail = {
+        "setting_id": "PFUSold",
+        "name": "Geeetech PLA Silk (silver) @X2D 0.4",
+        "type": "filament",
+        "version": "2.9.0.89",
+        "base_id": "GFSL96_06",
+        "setting": {"inherits": "Generic PLA Silk @BBL X2D 0.4 nozzle", "nozzle_temperature": "220"},
+    }
+    posted: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(200, json=detail)
+        if request.method == "DELETE":
+            return httpx.Response(200, json={})
+        posted.append(json.loads(request.content))
+        return httpx.Response(200, json={"setting_id": "PFUSnew"})
+
+    service = BambuCloudService()
+    service._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    service.access_token = "token"
+    pasted = {
+        "name": "Geeetech PLA Silk Silver (3DFP) @X2D",
+        "from": "User",
+        "inherits": "",
+        "filament_settings_id": ["Geeetech PLA Silk (silver) @X2D 0.4"],
+        "nozzle_temperature": ["225", "225", "225", "225"],
+    }
+    try:
+        data = await service.update_setting("PFUSold", setting=pasted)
+    finally:
+        await service.close()
+
+    assert data["setting_id"] == "PFUSnew"
+    sent = posted[0]
+    assert sent["name"] == "Geeetech PLA Silk (silver) @X2D 0.4"
+    assert sent["version"] == "2.9.0.89"
+    assert sent["setting"]["inherits"] == "Generic PLA Silk @BBL X2D 0.4 nozzle"
+    assert sent["setting"]["nozzle_temperature"] == "225,225,225,225"
+    assert sent["setting"]["filament_settings_id"] == '"Geeetech PLA Silk (silver) @X2D 0.4"'
+    assert "name" not in sent["setting"] and "from" not in sent["setting"]
