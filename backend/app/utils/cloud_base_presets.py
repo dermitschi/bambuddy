@@ -2590,3 +2590,8 @@ CLOUD_BASE_PRESETS: dict[str, tuple[tuple[str, str], ...]] = {
         ("GM048", "Bambu Lab X2D 0.8 nozzle"),
     ),
 }
+
+# The profile version (BBL.json) as Bambu Studio uploads it with a user preset
+# made from these presets: Bambu Cloud refuses a newer printer's preset (X2D)
+# created with an older version such as "2.0.0.0" (HTTP 422).
+CLOUD_BASE_PRESETS_VERSION = "2.9.0.89"

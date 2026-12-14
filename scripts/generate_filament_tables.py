@@ -151,6 +151,11 @@ def studio_source(studio: Path) -> dict[str, str]:
     return {"version": version, "ref": ref or "(not a git checkout)"}
 
 
+def _cloud_preset_version(profile_version: str) -> str:
+    """BBL.json's version as Bambu Studio writes it on a user preset: "02.09.00.89" → "2.9.0.89"."""
+    return ".".join(str(int(part)) for part in profile_version.split("."))
+
+
 def load_filament_docs(profiles: Path) -> dict[str, dict]:
     """Every filament preset BBL.json lists, by name."""
     bbl = json.loads((profiles / "BBL.json").read_text(encoding="utf-8"))
@@ -599,6 +604,13 @@ def main() -> None:
         lines += [f"        ({_py_str(setting_id)}, {_py_str(name)})," for setting_id, name in entries]
         lines.append("    ),")
     lines.append("}")
+    lines += [
+        "",
+        "# The profile version (BBL.json) as Bambu Studio uploads it with a user preset",
+        "# made from these presets: Bambu Cloud refuses a newer printer's preset (X2D)",
+        '# created with an older version such as "2.0.0.0" (HTTP 422).',
+        f"CLOUD_BASE_PRESETS_VERSION = {_py_str(_cloud_preset_version(source['version']))}",
+    ]
     BASE_PRESETS_OUT.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     print(origin)

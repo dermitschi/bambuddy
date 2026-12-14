@@ -952,6 +952,7 @@ class BambuCloudService:
             if response.status_code in (200, 201):
                 return data
 
+            logger.warning("Bambu Cloud refused preset %r (HTTP %s): %s", name, response.status_code, data)
             error_msg = data.get("message") or data.get("error") or f"HTTP {response.status_code}"
             raise BambuCloudError(f"Failed to create setting: {error_msg}")
 
@@ -1062,6 +1063,7 @@ class BambuCloudService:
         if response.status_code == 200:
             return data
 
+        logger.warning("Bambu Cloud refused preset %r (HTTP %s): %s", payload.get("name"), response.status_code, data)
         error_msg = data.get("message") or data.get("error") or f"HTTP {response.status_code}"
         raise BambuCloudError(error_msg, status_code=response.status_code)
 

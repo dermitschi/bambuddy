@@ -69,7 +69,7 @@ from backend.app.services.bambu_cloud_credentials import (
     mark_cloud_token_invalid,
 )
 from backend.app.services.cloud_preset_refs import retarget_cloud_preset, retarget_spoolman_spools
-from backend.app.utils.cloud_base_presets import CLOUD_BASE_PRESETS
+from backend.app.utils.cloud_base_presets import CLOUD_BASE_PRESETS, CLOUD_BASE_PRESETS_VERSION
 from backend.app.utils.filament_ids import filament_id_to_setting_id
 from backend.app.utils.filament_names import BUILTIN_FILAMENT_NAMES
 
@@ -1142,7 +1142,9 @@ async def create_setting(
             name=request.name,
             base_id=request.base_id,
             setting=request.setting,
-            version=request.version,
+            # Bambu Studio sends its profile version, not a fixed one: with "2.0.0.0"
+            # Bambu Cloud refused an X2D base with HTTP 422.
+            version=request.version if "version" in request.model_fields_set else CLOUD_BASE_PRESETS_VERSION,
         )
         _drop_cached_cloud_presets()
         return data
