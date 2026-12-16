@@ -1,7 +1,7 @@
 # Official Bambuddy image plus this branch's changes: READ_ONLY_PRINTERS and
 # managing the presets of several Bambu Cloud accounts.
 #
-# The source is v1.4.1b1-daily.20261215. The 1.4.1b1 image tag moves, so its
+# The source is upstream dev 25f59f1ca (2026-12-16). The 1.4.1b1 image tag moves, so its
 # app and frontend are replaced whole; only its system and Python packages are
 # used. The build stops if those were installed from another requirements.lock.
 #
