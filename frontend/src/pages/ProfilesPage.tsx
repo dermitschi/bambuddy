@@ -53,6 +53,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { KProfilesView } from '../components/KProfilesView';
 import { LocalProfilesView } from '../components/LocalProfilesView';
 import { OrcaCloudView } from '../components/OrcaCloudView';
+import { CloudSyncAccounts, PresetSyncTargets } from '../components/CloudSync';
 
 type TFunction = (key: string, options?: Record<string, unknown>) => string;
 type ProfileTab = 'cloud' | 'orca_cloud' | 'local' | 'kprofiles';
@@ -639,6 +640,8 @@ function PresetDetailModal({
               <div className="text-center py-16 text-bambu-gray">{t('profiles.presets.failedToLoadDetails')}</div>
             )}
           </div>
+
+          {isEditable && hasPermission('cloud:auth') && <PresetSyncTargets settingId={setting.setting_id} />}
 
           {/* Footer */}
           {showDeleteConfirm ? (
@@ -3042,6 +3045,8 @@ export function ProfilesPage() {
               <Loader2 className="w-8 h-8 text-bambu-green animate-spin" />
             </div>
           ) : settings ? (
+            <>
+            {hasPermission('cloud:auth') && <CloudSyncAccounts />}
             <CloudProfilesView
               settings={settings}
               lastSyncTime={lastSyncTime}
@@ -3051,6 +3056,7 @@ export function ProfilesPage() {
               hasPermission={hasPermission}
               t={t}
             />
+            </>
           ) : (
             <div className="text-center py-16">
               <p className="text-bambu-gray mb-4">{t('profiles.failedToLoad')}</p>

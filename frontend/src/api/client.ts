@@ -1949,6 +1949,22 @@ export interface CloudAuthStatus {
   sign_in_expired?: boolean;
 }
 
+export interface CloudSyncAccount {
+  id: number;
+  label: string;
+  email: string;
+  region: string;
+  sign_in_expired: boolean;
+}
+
+export interface CloudPresetSync {
+  account_id: number;
+  setting_id: string;
+  synced_at: string | null;
+  /** 'name_conflict', 'sign_in_expired' or Bambu's own message. */
+  error: string | null;
+}
+
 export interface CloudLoginResponse {
   success: boolean;
   needs_verification: boolean;
@@ -7315,6 +7331,22 @@ export const api = {
     }),
   cloudLogout: () =>
     request<{ success: boolean }>('/cloud/logout', { method: 'POST' }),
+  getCloudSyncAccounts: () => request<CloudSyncAccount[]>('/cloud/sync/accounts'),
+  cloudSyncLogin: (data: { label: string; email: string; password: string; region: string }) =>
+    request<CloudLoginResponse>('/cloud/sync/accounts/login', { method: 'POST', body: JSON.stringify(data) }),
+  cloudSyncVerify: (data: { label: string; email: string; code: string; tfa_key?: string; region: string }) =>
+    request<CloudLoginResponse>('/cloud/sync/accounts/verify', { method: 'POST', body: JSON.stringify(data) }),
+  cloudSyncToken: (data: { label: string; access_token: string; region: string }) =>
+    request<CloudLoginResponse>('/cloud/sync/accounts/token', { method: 'POST', body: JSON.stringify(data) }),
+  removeCloudSyncAccount: (accountId: number) =>
+    request<{ success: boolean }>(`/cloud/sync/accounts/${accountId}`, { method: 'DELETE' }),
+  getCloudPresetSyncs: () => request<CloudPresetSync[]>('/cloud/sync/presets'),
+  setCloudPresetTargets: (settingId: string, accountIds: number[]) =>
+    request<CloudPresetSync[]>(`/cloud/sync/presets/${settingId}`, {
+      method: 'PUT',
+      body: JSON.stringify({ account_ids: accountIds }),
+    }),
+  runCloudPresetSync: () => request<CloudPresetSync[]>('/cloud/sync/run', { method: 'POST' }),
 
   // Orca Cloud — RFC 8628 device pairing. deviceStart() returns a short
   // user_code + verification link; the user approves it in their Orca Cloud

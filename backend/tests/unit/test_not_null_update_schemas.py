@@ -25,6 +25,7 @@ NOT_A_ROW_UPDATE = {
     "ThreeDfpSpoolLinkBody": "null deletes the 3DFP link row (#2981); no column is ever set to null",
     "ShoppingListItemStatusUpdate": "one required field",
     "ExternalLinkReorder": "a list of ids",
+    "PresetTargets": "the ids of the accounts a preset is copied to",
     "ExternalLinkBadgeSet": "an app's count for its links, every field required",
     "SlicerSettingUpdate": "a Bambu Cloud setting, not a database row",
     "SpoolmanInventoryUpdate": "a Spoolman spool, not a database row",

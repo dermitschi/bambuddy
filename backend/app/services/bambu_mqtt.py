@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 
 import paho.mqtt.client as mqtt
 
+from backend.app.core.read_only import blocked_commands, is_read_only, register_host
 from backend.app.services.hms_actions import HMSAction, get_actions_for_error_code
 from backend.app.services.hms_errors import alert_level_from_print_error, describe_fault
 from backend.app.services.slot_filament_weight import FilamentWeight
@@ -1671,10 +1672,31 @@ _END_OF_PRINT_PROBE_MAX_FRAMES = 400
 _END_OF_PRINT_PROBE_CLOSING_STATES = frozenset({"FINISH", "FAILED", "IDLE", "PREPARE"})
 
 
+class ReadOnlyMQTTClient(mqtt.Client):
+    """A paho client that publishes nothing but status requests.
+
+    Used for printers listed in READ_ONLY_PRINTERS. Every command Bambuddy or a
+    virtual printer sends goes through ``publish``, so this is the one place
+    that has to hold.
+    """
+
+    def publish(self, topic, payload=None, qos=0, retain=False, properties=None):
+        blocked = blocked_commands(payload)
+        if blocked:
+            logger.warning("Read-only printer: blocked %s on %s", ", ".join(blocked), topic)
+            info = mqtt.MQTTMessageInfo(0)
+            info.rc = mqtt.MQTT_ERR_ACL_DENIED
+            return info
+        return super().publish(topic, payload, qos, retain, properties)
+
+
 class BambuMQTTClient:
     """MQTT client for Bambu Lab printer communication."""
 
     MQTT_PORT = 8883
+
+    # Listed in READ_ONLY_PRINTERS: watched, never commanded.
+    read_only: bool = False
 
     # Class-level cache: serial_number -> False when request topic is known unsupported.
     # Persists across client instances so reconnects don't re-trigger failed subscriptions.
@@ -1725,6 +1747,8 @@ class BambuMQTTClient:
         self.serial_number = serial_number
         self.access_code = access_code
         self.model = model
+        self.read_only = is_read_only(serial_number)
+        register_host(ip_address, self.read_only)
         # Last value logged by _debug_on_change(), keyed by log site. See there.
         self._debug_last: dict[str, object] = {}
         # Last airduct mode sent and when (see set_airduct_mode, #3839).
@@ -4987,7 +5011,7 @@ class BambuMQTTClient:
         there is nothing to verify and no record is stored.
         """
         want_idx = (tray_info_idx or "").strip().upper()
-        if not want_idx:
+        if not want_idx or self.read_only:
             return
         self._pending_assignments[(ams_id, tray_id)] = {
             "tray_info_idx": want_idx,
@@ -6525,7 +6549,7 @@ class BambuMQTTClient:
 
         # Zombie session detection: if an ams_filament_setting command has been
         # pending for >10s with no response, the publish path is likely dead (#887).
-        if self._last_ams_cmd_time > 0:
+        if self._last_ams_cmd_time > 0 and not self.read_only:
             elapsed = time.monotonic() - self._last_ams_cmd_time
             if elapsed > 10.0:
                 self._ams_cmd_unanswered += 1
@@ -6843,6 +6867,12 @@ class BambuMQTTClient:
         """
         if not self._client or not self.state.connected:
             return
+        if self.read_only:
+            # The probe is itself a write, which a cloud-bound printer answers
+            # with an HMS error. The answer is known anyway.
+            self._dev_mode_probed = True
+            self.state.developer_mode = False
+            return
         self._dev_mode_probed = True
         self._dev_mode_probe_time = time.monotonic()
         seq = self._next_sequence_id()
@@ -7020,7 +7050,8 @@ class BambuMQTTClient:
         self._loop = loop
         BambuMQTTClient._client_instance_counter += 1
         client_id = f"bambuddy_{self.serial_number}_{os.getpid()}_{BambuMQTTClient._client_instance_counter}"
-        self._client = mqtt.Client(
+        client_class = ReadOnlyMQTTClient if self.read_only else mqtt.Client
+        self._client = client_class(
             callback_api_version=mqtt.CallbackAPIVersion.VERSION2,
             client_id=client_id,
             protocol=mqtt.MQTTv311,
@@ -7132,6 +7163,8 @@ class BambuMQTTClient:
         # start targets; only the active-print states are refused. (A
         # transport-level QoS-1 replay on reconnect would bypass this guard;
         # _on_connect empties paho's outbox before it can re-send (#3454).)
+        if self.read_only:
+            return False
         if self.state.state in _ACTIVE_PRINT_STATES:
             logger.warning(
                 "[%s] start_print refused: printer busy (gcode_state=%s) — not publishing project_file for %s",
@@ -7490,6 +7523,8 @@ class BambuMQTTClient:
 
     def stop_print(self) -> bool:
         """Stop the current print job."""
+        if self.read_only:
+            return False
         if self._client and self.state.connected:
             command = {"print": {"command": "stop", "sequence_id": "0"}}
             self._client.publish(self.topic_publish, json.dumps(command), qos=1)
@@ -8409,6 +8444,8 @@ class BambuMQTTClient:
 
     def pause_print(self) -> bool:
         """Pause the current print job."""
+        if self.read_only:
+            return False
         if not self._client or not self.state.connected:
             logger.warning("[%s] Cannot pause print: not connected", self.serial_number)
             return False
@@ -8420,6 +8457,8 @@ class BambuMQTTClient:
 
     def resume_print(self) -> bool:
         """Resume a paused print job."""
+        if self.read_only:
+            return False
         if not self._client or not self.state.connected:
             logger.warning("[%s] Cannot resume print: not connected", self.serial_number)
             return False
@@ -9319,6 +9358,8 @@ class BambuMQTTClient:
         Returns:
             True if command was sent, False otherwise
         """
+        if self.read_only:
+            return False
         if not self._client or not self.state.connected:
             logger.warning("[%s] Cannot set AMS filament setting: not connected", self.serial_number)
             return False
@@ -9545,6 +9586,8 @@ class BambuMQTTClient:
         Returns:
             True if command was sent, False otherwise
         """
+        if self.read_only:
+            return False
         if not self._client or not self.state.connected:
             logger.warning("[%s] Cannot set calibration: not connected", self.serial_number)
             return False

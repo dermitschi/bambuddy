@@ -19,6 +19,8 @@ from io import BytesIO
 from pathlib import Path
 from typing import TypeVar
 
+from backend.app.core.read_only import is_read_only_host
+
 logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
@@ -1185,6 +1187,10 @@ class BambuFTPClient:
             logger.warning("upload_file: FTP not connected")
             self.last_failure = FtpFailure(FtpFailureKind.UNKNOWN, "no FTP connection")
             return False
+        if is_read_only_host(self.ip_address):
+            logger.warning("Read-only printer: blocked FTP upload of %s", remote_path)
+            self.last_failure = FtpFailure(FtpFailureKind.UNKNOWN, "printer is read-only")
+            return False
 
         try:
             file_size = local_path.stat().st_size if local_path.exists() else 0
@@ -1453,6 +1459,11 @@ class BambuFTPClient:
         """
         if not self._ftp:
             return DeleteResult.FAILED
+        if is_read_only_host(self.ip_address):
+            # NOT_FOUND, not FAILED: callers retry a failure, and retrying
+            # cannot help here.
+            logger.info("Read-only printer: blocked FTP delete of %s", remote_path)
+            return DeleteResult.NOT_FOUND
 
         try:
             self._ftp.delete(remote_path)

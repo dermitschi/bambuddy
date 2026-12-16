@@ -69,6 +69,7 @@ from backend.app.services.bambu_cloud_credentials import (
     mark_cloud_token_invalid,
 )
 from backend.app.services.cloud_preset_refs import retarget_cloud_preset, retarget_spoolman_spools
+from backend.app.services.cloud_preset_sync import follow_source, forget_source, sync_in_background
 from backend.app.utils.cloud_base_presets import CLOUD_BASE_PRESETS
 from backend.app.utils.filament_ids import filament_id_to_setting_id
 from backend.app.utils.filament_names import BUILTIN_FILAMENT_NAMES
@@ -1104,6 +1105,11 @@ async def _follow_cloud_preset(db: AsyncSession, old_id: str, new_id: str, new_n
         await db.rollback()
         logger.exception("Cloud preset %s is now %s, but its stored references could not be moved", old_id, new_id)
     try:
+        await follow_source(db, old_id, new_id)
+    except Exception:
+        await db.rollback()
+        logger.exception("Cloud preset %s is now %s, but its copies no longer follow it", old_id, new_id)
+    try:
         await retarget_spoolman_spools(db, old_id, new_id, new_name)
     except Exception:
         # Spoolman is down or refused: those spools keep the old id until
@@ -1182,7 +1188,13 @@ async def update_setting(
         # The edit is a new copy under a new id (#3930): the cached lists and
         # the pipelines and AMS slot mappings that named the old id follow it.
         _drop_cached_cloud_presets()
-        await _follow_cloud_preset(db, setting_id, data.get("setting_id") or "", data.get("name"))
+        new_id = data.get("setting_id") or ""
+        await _follow_cloud_preset(db, setting_id, new_id, data.get("name"))
+        # Copying to the other accounts must not hold up or fail the edit.
+        spawn_background_task(
+            sync_in_background(current_user.id if current_user is not None else None, new_id or setting_id),
+            name="cloud-preset-sync",
+        )
         return data
     except BambuCloudUpdateFailed as e:
         # The old preset was deleted and the new copy refused. Restored from the
@@ -1221,6 +1233,7 @@ async def delete_setting(
     try:
         result = await cloud.delete_setting(setting_id)
         _drop_cached_cloud_presets()
+        await forget_source(db, setting_id)
         return SlicerSettingDeleteResponse(
             success=result.get("success", True),
             message=result.get("message", "Setting deleted"),

@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.app.core.read_only import is_read_only
 from backend.app.models.printer import Printer
 from backend.app.services.bambu_mqtt import (
     STAGE_NAMES,
@@ -984,6 +985,11 @@ class PrinterManager:
         # Wait a moment for connection
         await asyncio.sleep(1)
         return client.state.connected
+
+    def is_read_only(self, printer_id: int) -> bool:
+        """Whether this printer is listed in READ_ONLY_PRINTERS."""
+        info = self._printer_info.get(printer_id)
+        return info is not None and is_read_only(info.serial_number)
 
     def disconnect_printer(self, printer_id: int, timeout: float = 0):
         """Disconnect from a printer."""

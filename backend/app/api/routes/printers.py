@@ -26,6 +26,7 @@ from backend.app.core.config import settings
 from backend.app.core.database import get_db
 from backend.app.core.permissions import Permission
 from backend.app.core.printer_scope import PrinterScope, location_grantees
+from backend.app.core.read_only import is_read_only
 from backend.app.core.tasks import spawn_background_task
 from backend.app.core.websocket import ws_manager
 from backend.app.models.ams_label import AmsLabel
@@ -404,7 +405,7 @@ async def get_developer_mode_warnings(
     warnings = []
     for printer in printers:
         state = statuses.get(printer.id)
-        if state and state.connected and state.developer_mode is False:
+        if state and state.connected and state.developer_mode is False and not is_read_only(printer.serial_number):
             warnings.append(
                 {
                     "printer_id": printer.id,

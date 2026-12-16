@@ -34,6 +34,7 @@ from backend.app.core.filament_scope import (
     unlisted_file_hold_message,
 )
 from backend.app.core.printer_scope import ALL_PRINTERS, PrinterScope, resolve_user_id_printer_scope
+from backend.app.core.read_only import is_read_only
 from backend.app.core.tasks import spawn_background_task
 from backend.app.core.websocket import ws_manager
 from backend.app.models.archive import PrintArchive
@@ -7933,6 +7934,11 @@ class PrintScheduler:
             logger.debug("Printer %d: not connected", printer_id)
             return False
 
+        # A read-only printer takes no work from Bambuddy, so it is never free.
+        if printer_manager.is_read_only(printer_id) is True:
+            logger.debug("Printer %d: read-only", printer_id)
+            return False
+
         state = printer_manager.get_status(printer_id)
         if not state:
             logger.debug("Printer %d: no status available", printer_id)
@@ -12143,6 +12149,12 @@ class PrintScheduler:
                 return
             logger.error("Queue item %s: Printer %s not found", item.id, item.printer_id)
             await self._power_off_if_needed(db, item)
+            return
+
+        if is_read_only(printer.serial_number):
+            if not await self._fail_dispatch(db, item, "Printer is read-only in Bambuddy"):
+                return
+            logger.error("Queue item %s: Printer %s is read-only", item.id, item.printer_id)
             return
 
         # Check printer is connected

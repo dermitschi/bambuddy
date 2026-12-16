@@ -4427,6 +4427,23 @@ export default {
         tokenSet: '토큰이 성공적으로 설정되었습니다'
       }
     },
+    sync: {
+      title: '추가 클라우드 계정',
+      hint: '선택한 프리셋이 내 계정에서 이 계정으로 복사됩니다. 프리셋을 열어 선택하세요.',
+      add: '계정 추가',
+      name: '이름',
+      syncNow: '지금 동기화',
+      synced: '프리셋이 동기화됨',
+      expired: '로그인 만료됨',
+      signInAgain: '다시 로그인',
+      remove: '계정 제거',
+      removeWarning: 'Bambuddy가 이 계정과 로그인 정보를 삭제합니다. 이미 복사된 프리셋은 그대로 남습니다.',
+      copyTo: '다른 계정으로 복사',
+      copyToHint: '복사본은 변경 사항을 따릅니다. 다른 계정이 아닌 여기에서 변경하세요.',
+      copied: '최신 상태',
+      conflict: '계정에 같은 이름의 다른 프리셋이 이미 있습니다. 둘 중 하나의 이름을 바꾸세요.',
+      failed: '복사되지 않음: {{error}}',
+    },
     presets: {
       myPreset: '내 프리셋 (편집 가능)',
       duplicate: '복제',

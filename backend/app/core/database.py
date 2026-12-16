@@ -667,6 +667,7 @@ async def init_db():
         archive,
         auth_ephemeral,
         bug_report,
+        cloud_sync,
         color_catalog,
         connected_app,
         external_link,
