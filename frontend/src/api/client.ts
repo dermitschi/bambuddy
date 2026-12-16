@@ -1949,7 +1949,7 @@ export interface CloudAuthStatus {
   sign_in_expired?: boolean;
 }
 
-export interface CloudSyncAccount {
+export interface CloudAccount {
   id: number;
   label: string;
   email: string;
@@ -1957,11 +1957,13 @@ export interface CloudSyncAccount {
   sign_in_expired: boolean;
 }
 
-export interface CloudPresetSync {
+/** What another cloud account has under a preset's name. */
+export interface CloudPresetCopy {
+  /** 0 is the main account. */
   account_id: number;
-  setting_id: string;
-  synced_at: string | null;
-  /** 'name_conflict', 'sign_in_expired' or Bambu's own message. */
+  setting_id: string | null;
+  identical: boolean | null;
+  /** 'sign_in_expired' or Bambu's own message. */
   error: string | null;
 }
 
@@ -2264,6 +2266,8 @@ export interface SlicerSettingCreate {
 export interface SlicerSettingUpdate {
   name?: string;
   setting?: Record<string, unknown>;
+  /** Only to change it; a preset keeps its base otherwise. */
+  base_id?: string;
 }
 
 export interface SlicerSettingDeleteResponse {
@@ -5802,6 +5806,8 @@ const foldersByArchiveBatch = batched(
   async (ids) => byId(await request<Record<string, LibraryFolder[]>>(`/bulk/archive-folders?${idsParam(ids)}`)),
 );
 
+const cloudAccountQuery = (accountId: number) => (accountId ? `?account=${accountId}` : '');
+
 export const api = {
   // Overlay branding
   getOverlayLogo: async (token: string | null, signal?: AbortSignal): Promise<Blob | null> => {
@@ -7331,22 +7337,15 @@ export const api = {
     }),
   cloudLogout: () =>
     request<{ success: boolean }>('/cloud/logout', { method: 'POST' }),
-  getCloudSyncAccounts: () => request<CloudSyncAccount[]>('/cloud/sync/accounts'),
-  cloudSyncLogin: (data: { label: string; email: string; password: string; region: string }) =>
-    request<CloudLoginResponse>('/cloud/sync/accounts/login', { method: 'POST', body: JSON.stringify(data) }),
-  cloudSyncVerify: (data: { label: string; email: string; code: string; tfa_key?: string; region: string }) =>
-    request<CloudLoginResponse>('/cloud/sync/accounts/verify', { method: 'POST', body: JSON.stringify(data) }),
-  cloudSyncToken: (data: { label: string; access_token: string; region: string }) =>
-    request<CloudLoginResponse>('/cloud/sync/accounts/token', { method: 'POST', body: JSON.stringify(data) }),
-  removeCloudSyncAccount: (accountId: number) =>
-    request<{ success: boolean }>(`/cloud/sync/accounts/${accountId}`, { method: 'DELETE' }),
-  getCloudPresetSyncs: () => request<CloudPresetSync[]>('/cloud/sync/presets'),
-  setCloudPresetTargets: (settingId: string, accountIds: number[]) =>
-    request<CloudPresetSync[]>(`/cloud/sync/presets/${settingId}`, {
-      method: 'PUT',
-      body: JSON.stringify({ account_ids: accountIds }),
-    }),
-  runCloudPresetSync: () => request<CloudPresetSync[]>('/cloud/sync/run', { method: 'POST' }),
+  getCloudAccounts: () => request<CloudAccount[]>('/cloud/accounts'),
+  cloudAccountLogin: (data: { label: string; email: string; password: string; region: string }) =>
+    request<CloudLoginResponse>('/cloud/accounts/login', { method: 'POST', body: JSON.stringify(data) }),
+  cloudAccountVerify: (data: { label: string; email: string; code: string; tfa_key?: string; region: string }) =>
+    request<CloudLoginResponse>('/cloud/accounts/verify', { method: 'POST', body: JSON.stringify(data) }),
+  cloudAccountToken: (data: { label: string; access_token: string; region: string }) =>
+    request<CloudLoginResponse>('/cloud/accounts/token', { method: 'POST', body: JSON.stringify(data) }),
+  removeCloudAccount: (accountId: number) =>
+    request<{ success: boolean }>(`/cloud/accounts/${accountId}`, { method: 'DELETE' }),
 
   // Orca Cloud — RFC 8628 device pairing. deviceStart() returns a short
   // user_code + verification link; the user approves it in their Orca Cloud
@@ -7385,8 +7384,9 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify({ filament_id: filamentId }),
     }),
-  getCloudSettings: (version = '02.04.00.70') =>
-    request<SlicerSettingsResponse>(`/cloud/settings?version=${version}`),
+  // accountId: a further cloud account; 0 is the main one, here and below.
+  getCloudSettings: (accountId = 0, version = '02.04.00.70') =>
+    request<SlicerSettingsResponse>(`/cloud/settings?version=${version}${accountId ? `&account=${accountId}` : ''}`),
   // Bambu's own presets to inherit from, from Bambu Studio's profiles: the
   // cloud list no longer has them (#3982).
   getCloudBasePresets: () =>
@@ -7465,20 +7465,22 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ model_id: modelId, file_id: fileId, folder_id: folderId }),
     }),
-  getCloudSettingDetail: (settingId: string) =>
-    request<SlicerSettingDetail>(`/cloud/settings/${settingId}`),
-  createCloudSetting: (data: SlicerSettingCreate) =>
-    request<SlicerSettingDetail>('/cloud/settings', {
+  getCloudSettingDetail: (settingId: string, accountId = 0) =>
+    request<SlicerSettingDetail>(`/cloud/settings/${settingId}${cloudAccountQuery(accountId)}`),
+  getCloudSettingCopies: (settingId: string, accountId = 0) =>
+    request<CloudPresetCopy[]>(`/cloud/settings/${settingId}/copies${cloudAccountQuery(accountId)}`),
+  createCloudSetting: (data: SlicerSettingCreate, accountId = 0) =>
+    request<SlicerSettingDetail>(`/cloud/settings${cloudAccountQuery(accountId)}`, {
       method: 'POST',
       body: JSON.stringify(data),
     }),
-  updateCloudSetting: (settingId: string, data: SlicerSettingUpdate) =>
-    request<SlicerSettingDetail>(`/cloud/settings/${settingId}`, {
+  updateCloudSetting: (settingId: string, data: SlicerSettingUpdate, accountId = 0) =>
+    request<SlicerSettingDetail>(`/cloud/settings/${settingId}${cloudAccountQuery(accountId)}`, {
       method: 'PUT',
       body: JSON.stringify(data),
     }),
-  deleteCloudSetting: (settingId: string) =>
-    request<SlicerSettingDeleteResponse>(`/cloud/settings/${settingId}`, {
+  deleteCloudSetting: (settingId: string, accountId = 0) =>
+    request<SlicerSettingDeleteResponse>(`/cloud/settings/${settingId}${cloudAccountQuery(accountId)}`, {
       method: 'DELETE',
     }),
   getCloudFields: (presetType: 'filament' | 'print' | 'process' | 'printer') =>

@@ -667,7 +667,7 @@ async def init_db():
         archive,
         auth_ephemeral,
         bug_report,
-        cloud_sync,
+        cloud_account,
         color_catalog,
         connected_app,
         external_link,
@@ -2498,6 +2498,10 @@ async def _run_migrations(conn):
     # the Failure Analysis widget and the archive editor never observe a
     # half-converted column.
     await _migrate_failure_reason_vocabulary(conn)
+
+    # Presets were once copied one way to further cloud accounts; each account
+    # is managed on its own now.
+    await conn.execute(text("DROP TABLE IF EXISTS cloud_preset_syncs"))
 
     # Migration: Add parent_run_id column to pipeline_runs (#1425 PR C).
     # Links a retry-failed run back to its parent so the dashboard can show

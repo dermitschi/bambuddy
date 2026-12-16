@@ -1,5 +1,5 @@
 # Official Bambuddy image plus this branch's changes: READ_ONLY_PRINTERS and
-# copying presets to further Bambu Cloud accounts.
+# managing the presets of several Bambu Cloud accounts.
 #
 # The source is v1.4.1b1-daily.20261215. The 1.4.1b1 image tag moves, so its
 # app and frontend are replaced whole; only its system and Python packages are

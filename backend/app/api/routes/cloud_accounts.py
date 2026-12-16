@@ -1,24 +1,23 @@
-"""Further Bambu Cloud accounts, and which presets are copied to them."""
+"""Sign-in to further Bambu Cloud accounts, whose presets are managed like the main one's."""
 
-from datetime import datetime
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.api.routes.cloud import _cloud_api_key_gate, cloud_caller
 from backend.app.core.database import get_db
 from backend.app.core.permissions import Permission
-from backend.app.models.cloud_sync import CloudPresetSync, CloudSyncAccount
+from backend.app.models.cloud_account import CloudAccount
 from backend.app.models.user import User
 from backend.app.schemas.cloud import CloudLoginResponse
 from backend.app.services.bambu_cloud import BambuCloudAuthError, BambuCloudError, BambuCloudService
 from backend.app.services.bambu_cloud_credentials import get_stored_token
-from backend.app.services.cloud_preset_sync import sync_presets, visible_accounts
+from backend.app.services.cloud_accounts import get_account, visible_accounts
 
-router = APIRouter(prefix="/cloud/sync", tags=["cloud"], dependencies=[Depends(_cloud_api_key_gate)])
+router = APIRouter(prefix="/cloud/accounts", tags=["cloud"], dependencies=[Depends(_cloud_api_key_gate)])
 
 
 class _AccountSignIn(BaseModel):
@@ -50,23 +49,12 @@ class AccountOut(BaseModel):
     sign_in_expired: bool
 
 
-class PresetSyncOut(BaseModel):
-    account_id: int
-    setting_id: str
-    synced_at: datetime | None
-    error: str | None
-
-
-class PresetTargets(BaseModel):
-    account_ids: list[int]
-
-
 async def _save_account(db: AsyncSession, user: User | None, request: _AccountSignIn, token: str) -> None:
     """Store a new sign-in; the same e-mail signs an existing account in again."""
-    result = await db.execute(visible_accounts(user).where(func.lower(CloudSyncAccount.email) == request.email.lower()))
+    result = await db.execute(visible_accounts(user).where(func.lower(CloudAccount.email) == request.email.lower()))
     account = next((a for a in result.scalars() if a.region == request.region), None)
     if account is None:
-        account = CloudSyncAccount(
+        account = CloudAccount(
             owner_user_id=user.id if user is not None else None, email=request.email, region=request.region
         )
         db.add(account)
@@ -93,19 +81,19 @@ def _response(result: dict) -> CloudLoginResponse:
     )
 
 
-@router.get("/accounts", response_model=list[AccountOut])
+@router.get("", response_model=list[AccountOut])
 async def list_accounts(
     db: AsyncSession = Depends(get_db, scope="function"),
     current_user: User | None = cloud_caller(Permission.CLOUD_AUTH),
 ):
-    """The further accounts presets can be copied to."""
+    """The accounts besides the main one."""
     return [
         AccountOut(id=a.id, label=a.label, email=a.email, region=a.region, sign_in_expired=a.invalid_at is not None)
         for a in (await db.execute(visible_accounts(current_user))).scalars()
     ]
 
 
-@router.post("/accounts/login", response_model=CloudLoginResponse)
+@router.post("/login", response_model=CloudLoginResponse)
 async def login_account(
     request: AccountLogin,
     db: AsyncSession = Depends(get_db, scope="function"),
@@ -127,7 +115,7 @@ async def login_account(
         await cloud.close()
 
 
-@router.post("/accounts/verify", response_model=CloudLoginResponse)
+@router.post("/verify", response_model=CloudLoginResponse)
 async def verify_account(
     request: AccountVerify,
     db: AsyncSession = Depends(get_db, scope="function"),
@@ -152,7 +140,7 @@ async def verify_account(
         await cloud.close()
 
 
-@router.post("/accounts/token", response_model=CloudLoginResponse)
+@router.post("/token", response_model=CloudLoginResponse)
 async def add_account_by_token(
     request: AccountToken,
     db: AsyncSession = Depends(get_db, scope="function"),
@@ -181,90 +169,16 @@ async def add_account_by_token(
     return CloudLoginResponse(success=True, message="ok")
 
 
-@router.delete("/accounts/{account_id}")
+@router.delete("/{account_id}")
 async def remove_account(
     account_id: int,
     db: AsyncSession = Depends(get_db, scope="function"),
     current_user: User | None = cloud_caller(Permission.CLOUD_AUTH),
 ):
-    """Forget an account and its sign-in. The copies already in it stay there."""
-    result = await db.execute(visible_accounts(current_user).where(CloudSyncAccount.id == account_id))
-    account = result.scalar_one_or_none()
+    """Forget an account and its sign-in. Its presets stay in Bambu Cloud."""
+    account = await get_account(db, current_user, account_id)
     if account is None:
         raise HTTPException(status_code=404, detail="Account not found")
-    for row in (await db.execute(select(CloudPresetSync).where(CloudPresetSync.account_id == account_id))).scalars():
-        await db.delete(row)
-    await db.flush()
     await db.delete(account)
     await db.commit()
     return {"success": True}
-
-
-async def _list(db: AsyncSession, user: User | None) -> list[PresetSyncOut]:
-    account_ids = [a.id for a in (await db.execute(visible_accounts(user))).scalars()]
-    rows = await db.execute(
-        select(CloudPresetSync).where(CloudPresetSync.enabled, CloudPresetSync.account_id.in_(account_ids))
-    )
-    return [
-        PresetSyncOut(
-            account_id=r.account_id, setting_id=r.source_setting_id, synced_at=r.synced_at, error=r.last_error
-        )
-        for r in rows.scalars()
-    ]
-
-
-async def _run(db: AsyncSession, user: User | None, setting_ids: list[str] | None) -> list[PresetSyncOut]:
-    try:
-        await sync_presets(db, user, setting_ids)
-    except BambuCloudAuthError:
-        raise HTTPException(status_code=401, detail="Not authenticated")
-    return await _list(db, user)
-
-
-@router.get("/presets", response_model=list[PresetSyncOut])
-async def list_synced_presets(
-    db: AsyncSession = Depends(get_db, scope="function"),
-    current_user: User | None = cloud_caller(Permission.CLOUD_AUTH),
-):
-    """Which presets are copied where, and how that went."""
-    return await _list(db, current_user)
-
-
-@router.put("/presets/{setting_id}", response_model=list[PresetSyncOut])
-async def set_preset_targets(
-    setting_id: str,
-    request: PresetTargets,
-    db: AsyncSession = Depends(get_db, scope="function"),
-    current_user: User | None = cloud_caller(Permission.CLOUD_AUTH),
-):
-    """Choose the accounts a preset is copied to, and copy it.
-
-    Taking an account off the list ends the updates; the copy stays there.
-    """
-    if not setting_id.startswith(("PFUS", "PPUS", "PMUS")):
-        raise HTTPException(status_code=400, detail="Only your own presets can be copied")
-    allowed = {a.id for a in (await db.execute(visible_accounts(current_user))).scalars()}
-    wanted = set(request.account_ids)
-    if not wanted <= allowed:
-        raise HTTPException(status_code=404, detail="Account not found")
-    result = await db.execute(
-        select(CloudPresetSync).where(
-            CloudPresetSync.source_setting_id == setting_id, CloudPresetSync.account_id.in_(allowed)
-        )
-    )
-    current = {row.account_id: row for row in result.scalars()}
-    for account_id, row in current.items():
-        row.enabled = account_id in wanted
-    for account_id in wanted - current.keys():
-        db.add(CloudPresetSync(account_id=account_id, source_setting_id=setting_id))
-    await db.commit()
-    return await _run(db, current_user, [setting_id])
-
-
-@router.post("/run", response_model=list[PresetSyncOut])
-async def run_sync(
-    db: AsyncSession = Depends(get_db, scope="function"),
-    current_user: User | None = cloud_caller(Permission.CLOUD_AUTH),
-):
-    """Bring every chosen copy up to date, e.g. after edits made in the slicer."""
-    return await _run(db, current_user, None)

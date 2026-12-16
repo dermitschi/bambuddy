@@ -1031,7 +1031,9 @@ class BambuCloudService:
         except httpx.RequestError as e:
             raise BambuCloudError(f"Request failed: {e}")
 
-    async def update_setting(self, setting_id: str, name: str | None = None, setting: dict | None = None) -> dict:
+    async def update_setting(
+        self, setting_id: str, name: str | None = None, setting: dict | None = None, base_id: str | None = None
+    ) -> dict:
         """
         Update an existing slicer preset/setting.
 
@@ -1045,6 +1047,7 @@ class BambuCloudService:
             setting_id: ID of the preset to update
             name: New display name (optional)
             setting: Dict of setting key-value pairs - this REPLACES the old settings entirely
+            base_id: New base preset (optional), for settings taken from a preset with another base
 
         Returns:
             Updated preset data with new setting_id
@@ -1103,7 +1106,7 @@ class BambuCloudService:
                 "type": preset_type,
                 "name": updated_name,
                 "version": current.get("version", "2.0.0.0"),
-                "base_id": current.get("base_id", ""),
+                "base_id": base_id or current.get("base_id", ""),
                 "setting": studio_setting_strings(updated_setting),
             }
             try:

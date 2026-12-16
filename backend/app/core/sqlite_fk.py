@@ -140,7 +140,6 @@ APPLIED: frozenset[tuple[str, str]] = frozenset(
         ("api_keys", "user_id"),
         # Holds a Bambu Cloud sign-in, and its presets would follow it.
         ("cloud_sync_accounts", "owner_user_id"),
-        ("cloud_preset_syncs", "account_id"),
         ("connected_app_grants", "user_id"),
         ("connected_apps", "created_by_id"),
         ("cost_center_members", "user_id"),

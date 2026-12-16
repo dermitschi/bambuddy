@@ -1,6 +1,6 @@
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 Region = Literal["global", "china"]
 
@@ -106,6 +106,18 @@ class SlicerSettingUpdate(BaseModel):
 
     name: str | None = Field(None, description="New display name")
     setting: dict | None = Field(None, description="Setting key-value pairs to update")
+    base_id: str | None = Field(None, description="New base preset; the preset keeps its own when omitted")
+
+
+class PresetCopyOut(BaseModel):
+    """What another cloud account has under a preset's name."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    account_id: int
+    setting_id: str | None
+    identical: bool | None
+    error: str | None
 
 
 class SlicerSettingDeleteResponse(BaseModel):

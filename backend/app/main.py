@@ -39,7 +39,7 @@ from backend.app.api.routes import (
     camera,
     camwall,
     cloud,
-    cloud_sync,
+    cloud_accounts,
     connected_apps,
     discovery,
     external_links,
@@ -14598,7 +14598,7 @@ app.include_router(label_templates.router, prefix=app_settings.api_prefix)
 app.include_router(settings_routes.router, prefix=app_settings.api_prefix)
 app.include_router(overlay_branding.router, prefix=app_settings.api_prefix)
 app.include_router(cloud.router, prefix=app_settings.api_prefix)
-app.include_router(cloud_sync.router, prefix=app_settings.api_prefix)
+app.include_router(cloud_accounts.router, prefix=app_settings.api_prefix)
 app.include_router(orca_cloud.router, prefix=app_settings.api_prefix)
 app.include_router(threedfp.router, prefix=app_settings.api_prefix)
 app.include_router(threedfp.links_router, prefix=app_settings.api_prefix)

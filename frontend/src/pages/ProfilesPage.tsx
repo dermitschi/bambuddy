@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import {
@@ -45,7 +45,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api/client';
 import { formatRelativeTime } from '../utils/date';
-import type { SlicerSetting, SlicerSettingsResponse, SlicerSettingDetail, SlicerSettingCreate, Printer, FieldDefinition, Permission } from '../api/client';
+import type { SlicerSetting, SlicerSettingsResponse, SlicerSettingDetail, SlicerSettingCreate, SlicerSettingUpdate, CloudPresetCopy, Printer, FieldDefinition, Permission } from '../api/client';
 import { Card, CardContent } from '../components/Card';
 import { Button } from '../components/Button';
 import { useToast } from '../contexts/ToastContext';
@@ -53,7 +53,9 @@ import { useAuth } from '../contexts/AuthContext';
 import { KProfilesView } from '../components/KProfilesView';
 import { LocalProfilesView } from '../components/LocalProfilesView';
 import { OrcaCloudView } from '../components/OrcaCloudView';
-import { CloudSyncAccounts, PresetSyncTargets } from '../components/CloudSync';
+import { CloudAccountForm, CloudAccountSwitcher, CloudAccountTargets, RemoveCloudAccount } from '../components/CloudAccounts';
+import { MAIN_ACCOUNT, useCloudAccounts } from '../hooks/useCloudAccounts';
+import { inEachAccount, savedPresetName } from '../utils/cloudAccounts';
 
 type TFunction = (key: string, options?: Record<string, unknown>) => string;
 type ProfileTab = 'cloud' | 'orca_cloud' | 'local' | 'kprofiles';
@@ -564,6 +566,7 @@ function formatJsonForDisplay(obj: unknown, indent = 0): string {
 
 function PresetDetailModal({
   setting,
+  accountId,
   onClose,
   onDeleted,
   onDuplicate,
@@ -572,6 +575,7 @@ function PresetDetailModal({
   t,
 }: {
   setting: SlicerSetting;
+  accountId: number;
   onClose: () => void;
   onDeleted: () => void;
   onDuplicate: () => void;
@@ -585,17 +589,32 @@ function PresetDetailModal({
 
   const { data: detail, isLoading } = useQuery<SlicerSettingDetail>({
     queryKey: ['cloudSettingDetail', setting.setting_id],
-    queryFn: () => api.getCloudSettingDetail(setting.setting_id),
+    queryFn: () => api.getCloudSettingDetail(setting.setting_id, accountId),
   });
 
+  const accounts = useCloudAccounts();
+  const [deleteFrom, setDeleteFrom] = useState([accountId]);
   const deleteMutation = useMutation({
-    mutationFn: () => api.deleteCloudSetting(setting.setting_id),
-    onSuccess: () => {
-      showToast(t('profiles.presets.toast.deleted'));
+    mutationFn: () =>
+      inEachAccount(accounts, deleteFrom, (id) => {
+        const copies = queryClient.getQueryData<CloudPresetCopy[]>(['cloudSettingCopies', accountId, setting.setting_id]);
+        const settingId = id === accountId ? setting.setting_id : copies?.find(copy => copy.account_id === id)?.setting_id;
+        if (!settingId) throw new Error(t('profiles.sync.missing'));
+        return api.deleteCloudSetting(settingId, id);
+      }),
+    onSuccess: (failed) => {
       queryClient.invalidateQueries({ queryKey: ['cloudSettings'] });
-      onDeleted();
+      if (failed.length > 0) showToast(failed.map(entry => entry.message).join('\n'), 'error');
+      else showToast(t('profiles.presets.toast.deleted'));
+      if (deleteFrom.includes(accountId) && !failed.some(entry => entry.id === accountId)) {
+        onDeleted();
+      } else {
+        // Still in this account: the dialog stays.
+        queryClient.invalidateQueries({ queryKey: ['cloudSettingCopies'] });
+        setDeleteFrom([accountId]);
+        setShowDeleteConfirm(false);
+      }
     },
-    onError: (error: Error) => showToast(error.message, 'error'),
   });
 
   const isEditable = isUserPreset(setting.setting_id);
@@ -641,8 +660,6 @@ function PresetDetailModal({
             )}
           </div>
 
-          {isEditable && hasPermission('cloud:auth') && <PresetSyncTargets settingId={setting.setting_id} />}
-
           {/* Footer */}
           {showDeleteConfirm ? (
             <div className="flex-shrink-0 p-4 border-t border-bambu-dark-tertiary bg-red-500/5">
@@ -653,11 +670,20 @@ function PresetDetailModal({
               <p className="text-sm text-bambu-gray mb-4">
                 {t('profiles.presets.deleteWarning', { name: setting.name })}
               </p>
+              <CloudAccountTargets
+                accounts={accounts}
+                accountId={accountId}
+                settingId={setting.setting_id}
+                action="delete"
+                value={deleteFrom}
+                onChange={setDeleteFrom}
+                disabled={deleteMutation.isPending}
+              />
               <div className="flex gap-2">
                 <Button variant="secondary" onClick={() => setShowDeleteConfirm(false)} disabled={deleteMutation.isPending} className="flex-1">
                   {t('common.cancel')}
                 </Button>
-                <Button variant="danger" onClick={() => deleteMutation.mutate()} disabled={deleteMutation.isPending} className="flex-1">
+                <Button variant="danger" onClick={() => deleteMutation.mutate()} disabled={deleteMutation.isPending || deleteFrom.length === 0} className="flex-1">
                   {deleteMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />}
                   {t('common.delete')}
                 </Button>
@@ -1315,11 +1341,13 @@ function DiffModal({
 // ============================================================================
 
 function CreatePresetModal({
+  accountId,
   onClose,
   initialData,
   allPresets,
   t,
 }: {
+  accountId: number;
   onClose: () => void;
   initialData?: { type: string; name: string; base_id: string; setting: Record<string, unknown>; setting_id?: string };
   allPresets: SlicerSettingsResponse;
@@ -1398,7 +1426,7 @@ function CreatePresetModal({
         const batchResults = await Promise.all(
           batch.map(async (preset) => {
             try {
-              const detail = await api.getCloudSettingDetail(preset.setting_id);
+              const detail = await api.getCloudSettingDetail(preset.setting_id, accountId);
               return { id: preset.setting_id, detail };
             } catch {
               return null;
@@ -1418,7 +1446,7 @@ function CreatePresetModal({
   // Fetch base preset details (works for both user presets and built-in presets with new API version)
   const { data: basePresetDetail, isLoading: isLoadingBasePreset } = useQuery<SlicerSettingDetail>({
     queryKey: ['cloudSettingDetail', baseId],
-    queryFn: () => api.getCloudSettingDetail(baseId),
+    queryFn: () => api.getCloudSettingDetail(baseId, accountId),
     enabled: !!baseId,
   });
 
@@ -1616,42 +1644,65 @@ function CreatePresetModal({
     }
   };
 
-  const createMutation = useMutation({
-    mutationFn: () => {
-      const finalSettings = { ...settingsObj };
-      const settingsIdKey = presetType === 'filament' ? 'filament_settings_id'
-        : presetType === 'print' ? 'print_settings_id' : 'printer_settings_id';
-      finalSettings[settingsIdKey] = `"${name}"`;
+  const accounts = useCloudAccounts();
+  const [targets, setTargets] = useState([accountId]);
+  // The edited preset's id in each account, as far as known: every save gives it a new one.
+  const savedIds = useRef(new Map<number, string>(initialData?.setting_id ? [[accountId, initialData.setting_id]] : []));
 
-      const data: SlicerSettingCreate = { type: presetType, name, base_id: baseId, setting: finalSettings };
-      return api.createCloudSetting(data);
-    },
-    onSuccess: async () => {
-      showToast(t('profiles.presets.toast.created'));
-      // Force immediate refetch of the settings list
-      await queryClient.refetchQueries({ queryKey: ['cloudSettings'] });
-      onClose();
-    },
-    onError: (error: Error) => showToast(error.message, 'error'),
-  });
+  const saveTo = async (target: number) => {
+    const settingsIdKey = presetType === 'filament' ? 'filament_settings_id'
+      : presetType === 'print' ? 'print_settings_id' : 'printer_settings_id';
+    const setting = { ...settingsObj };
+    // A name in the settings wins over `name`, so renaming has to change it there too.
+    if (!isEditMode || (setting[settingsIdKey] && name !== initialData?.name)) setting[settingsIdKey] = `"${name}"`;
+    const savedName = savedPresetName(setting, settingsIdKey, name);
 
-  const updateMutation = useMutation({
-    mutationFn: () => {
-      if (!initialData?.setting_id) throw new Error(t('profiles.presets.noSettingId'));
-      return api.updateCloudSetting(initialData.setting_id, { name, setting: settingsObj });
-    },
-    onSuccess: async () => {
-      showToast(t('profiles.presets.toast.updated'));
+    let existingId = savedIds.current.get(target);
+    if (accounts.length > 1) {
+      // The account as it is now: it may have changed since the dialog was opened.
+      const current = await api.getCloudSettings(target);
+      const own = (presetType === 'print' ? current.process : current[presetType]).filter(p => isUserPreset(p.setting_id));
+      const existing = isEditMode
+        ? own.find(p => p.setting_id === existingId) ?? own.find(p => p.name === initialData?.name)
+        : undefined;
+      existingId = existing?.setting_id;
+      if (existing?.name !== savedName && own.some(p => p.name === savedName)) {
+        throw new Error(t('profiles.sync.conflict'));
+      }
+    }
+
+    if (existingId) {
+      const data: SlicerSettingUpdate = { name, setting };
+      // Another account's preset may have another base than these settings are for.
+      if (target !== accountId && baseId) data.base_id = baseId;
+      const saved = await api.updateCloudSetting(existingId, data, target);
+      if (saved.setting_id) savedIds.current.set(target, saved.setting_id);
+      return;
+    }
+    setting[settingsIdKey] = `"${savedName}"`;
+    if (isEditMode) delete setting.updated_time;
+    const data: SlicerSettingCreate = { type: presetType, name: savedName, base_id: baseId, setting };
+    const saved = await api.createCloudSetting(data, target);
+    if (isEditMode && saved.setting_id) savedIds.current.set(target, saved.setting_id);
+  };
+
+  const saveMutation = useMutation({
+    mutationFn: () => inEachAccount(accounts, targets, saveTo),
+    onSuccess: async (failed) => {
       // Clear all detail caches to ensure fresh data
-      queryClient.removeQueries({ queryKey: ['cloudSettingDetail'] });
+      if (isEditMode) queryClient.removeQueries({ queryKey: ['cloudSettingDetail'] });
       // Force immediate refetch of the settings list
-      await queryClient.refetchQueries({ queryKey: ['cloudSettings'] });
+      if (failed.length < targets.length) await queryClient.refetchQueries({ queryKey: ['cloudSettings'] });
+      if (failed.length > 0) {
+        // Open with only those still ticked, so that saving again is all it takes.
+        setTargets(failed.map(entry => entry.id));
+        showToast(failed.map(entry => entry.message).join('\n'), 'error');
+        return;
+      }
+      showToast(isEditMode ? t('profiles.presets.toast.updated') : t('profiles.presets.toast.created'));
       onClose();
     },
-    onError: (error: Error) => showToast(error.message, 'error'),
   });
-
-  const saveMutation = isEditMode ? updateMutation : createMutation;
 
   // Check if base preset inherits from another preset (for user presets that only store overrides)
   const inheritedPresetName = basePresetDetail?.setting?.inherits as string | undefined;
@@ -1662,7 +1713,7 @@ function CreatePresetModal({
   // Fetch the inherited preset's full values (if applicable)
   const { data: inheritedPresetDetail } = useQuery<SlicerSettingDetail>({
     queryKey: ['cloudSettingDetail', inheritedPreset?.setting_id],
-    queryFn: () => api.getCloudSettingDetail(inheritedPreset!.setting_id),
+    queryFn: () => api.getCloudSettingDetail(inheritedPreset!.setting_id, accountId),
     enabled: !!inheritedPreset?.setting_id,
   });
 
@@ -2288,16 +2339,27 @@ function CreatePresetModal({
           </div>
 
           {/* Footer */}
-          <div className="p-4 border-t border-bambu-dark-tertiary flex gap-2">
+          <div className="p-4 border-t border-bambu-dark-tertiary">
+            <CloudAccountTargets
+              accounts={accounts}
+              accountId={accountId}
+              settingId={initialData?.setting_id}
+              action="save"
+              value={targets}
+              onChange={setTargets}
+              disabled={saveMutation.isPending}
+            />
+            <div className="flex gap-2">
             <Button variant="secondary" onClick={onClose} className="flex-1">{t('common.cancel')}</Button>
             <Button
               onClick={() => saveMutation.mutate()}
-              disabled={saveMutation.isPending || !name.trim() || (!isEditMode && !baseId) || !!jsonError}
+              disabled={saveMutation.isPending || !name.trim() || (!isEditMode && !baseId) || !!jsonError || targets.length === 0}
               className="flex-1"
             >
               {saveMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : (isEditMode ? <Save className="w-4 h-4" /> : <Plus className="w-4 h-4" />)}
               {isEditMode ? t('common.save') : (initialData ? t('common.duplicate') : t('common.create'))}
             </Button>
+            </div>
           </div>
         </CardContent>
       </Card>
@@ -2310,6 +2372,7 @@ function CreatePresetModal({
 // ============================================================================
 
 function CloudProfilesView({
+  accountId,
   settings,
   lastSyncTime,
   onRefresh,
@@ -2318,6 +2381,7 @@ function CloudProfilesView({
   hasPermission,
   t,
 }: {
+  accountId: number;
   settings: SlicerSettingsResponse;
   lastSyncTime?: Date;
   onRefresh: () => void;
@@ -2453,7 +2517,7 @@ function CloudProfilesView({
   const handleDuplicate = async (setting: SlicerSetting) => {
     try {
       // Always fetch fresh data (bypass cache)
-      const detail = await api.getCloudSettingDetail(setting.setting_id);
+      const detail = await api.getCloudSettingDetail(setting.setting_id, accountId);
 
       const apiType = setting.type === 'process' ? 'print' : setting.type;
       setDuplicateData({
@@ -2474,7 +2538,7 @@ function CloudProfilesView({
       queryClient.removeQueries({ queryKey: ['cloudSettingDetail', setting.setting_id] });
 
       // Always fetch fresh data (bypass cache)
-      const detail = await api.getCloudSettingDetail(setting.setting_id);
+      const detail = await api.getCloudSettingDetail(setting.setting_id, accountId);
 
       const apiType = setting.type === 'process' ? 'print' : setting.type;
       setEditData({
@@ -2681,8 +2745,8 @@ function CloudProfilesView({
                   onClick={async () => {
                     try {
                       const [left, right] = await Promise.all([
-                        api.getCloudSettingDetail(compareSelection[0]!.setting_id),
-                        api.getCloudSettingDetail(compareSelection[1]!.setting_id),
+                        api.getCloudSettingDetail(compareSelection[0]!.setting_id, accountId),
+                        api.getCloudSettingDetail(compareSelection[1]!.setting_id, accountId),
                       ]);
                       setComparePresets([
                         (left.setting || {}) as Record<string, unknown>,
@@ -2830,6 +2894,7 @@ function CloudProfilesView({
       {selectedSetting && (
         <PresetDetailModal
           setting={selectedSetting}
+          accountId={accountId}
           onClose={() => setSelectedSetting(null)}
           onDeleted={() => setSelectedSetting(null)}
           onDuplicate={() => handleDuplicate(selectedSetting)}
@@ -2841,6 +2906,7 @@ function CloudProfilesView({
 
       {(showCreateModal || duplicateData || editData || templateData) && (
         <CreatePresetModal
+          accountId={accountId}
           onClose={() => { setShowCreateModal(false); setDuplicateData(null); setEditData(null); setTemplateData(null); }}
           initialData={editData || duplicateData || (templateData ? { type: templateData.type, name: '', base_id: '', setting: templateData.setting } : undefined)}
           allPresets={settings}
@@ -2898,10 +2964,16 @@ export function ProfilesPage() {
     queryFn: api.getPrinters,
   });
 
-  const { data: settings, isLoading: settingsLoading, refetch: refetchSettings, dataUpdatedAt } = useQuery({
-    queryKey: ['cloudSettings'],
-    queryFn: () => api.getCloudSettings(),
-    enabled: !!status?.is_authenticated,
+  const accounts = useCloudAccounts();
+  const [selectedAccount, setSelectedAccount] = useState(MAIN_ACCOUNT);
+  const account = accounts.find(entry => entry.id === selectedAccount) ?? accounts[0];
+  const isMain = account.id === MAIN_ACCOUNT;
+
+  const { data: settings, isLoading: settingsLoading, isError: settingsFailed, refetch: refetchSettings, dataUpdatedAt } = useQuery({
+    // The main account's list is shared with the rest of the app, under the short key.
+    queryKey: isMain ? ['cloudSettings'] : ['cloudSettings', account.id],
+    queryFn: () => api.getCloudSettings(account.id),
+    enabled: account.signedIn,
     retry: false,
     staleTime: 1000 * 60 * 5,
   });
@@ -2911,6 +2983,11 @@ export function ProfilesPage() {
       setLastSyncTime(new Date(dataUpdatedAt));
     }
   }, [dataUpdatedAt]);
+
+  // Reading the presets is what finds out that a further account's sign-in has expired.
+  useEffect(() => {
+    if (settingsFailed && !isMain) queryClient.invalidateQueries({ queryKey: ['cloudAccounts'] });
+  }, [settingsFailed, isMain, queryClient]);
 
   const logoutMutation = useMutation({
     mutationFn: api.cloudLogout,
@@ -2995,8 +3072,25 @@ export function ProfilesPage() {
       {/* Cloud Profiles Tab */}
       {activeTab === 'cloud' && (
         <>
+          {hasPermission('cloud:auth') && (
+            <CloudAccountSwitcher accounts={accounts} selected={account.id} onSelect={setSelectedAccount} />
+          )}
+
+          {!isMain && (
+            <div className="flex flex-wrap items-center justify-between gap-3 p-3 mb-6 bg-bambu-dark rounded-lg border border-bambu-dark-tertiary">
+              <div className="flex items-center gap-3">
+                <div className={`w-2 h-2 rounded-full ${account.signedIn ? 'bg-bambu-green animate-pulse' : 'bg-yellow-400'}`} />
+                <span className="text-sm text-bambu-gray">
+                  {account.signedIn ? t('profiles.connectedAs') : t('profiles.sync.expired')}{' '}
+                  <span className="text-white">{account.email}</span>
+                </span>
+              </div>
+              <RemoveCloudAccount account={account} onRemoved={() => setSelectedAccount(MAIN_ACCOUNT)} />
+            </div>
+          )}
+
           {/* Connection Status Bar */}
-          {status?.is_authenticated && (
+          {isMain && status?.is_authenticated && (
             <div className="flex items-center justify-between p-3 mb-6 bg-bambu-dark rounded-lg border border-bambu-dark-tertiary">
               <div className="flex items-center gap-3">
                 <div className="w-2 h-2 rounded-full bg-bambu-green animate-pulse" />
@@ -3028,7 +3122,7 @@ export function ProfilesPage() {
               cloud without them doing anything, so the login form reappearing
               needs an explanation — otherwise it reads as Bambuddy losing the
               session for no reason. */}
-          {status?.sign_in_expired && (
+          {isMain && status?.sign_in_expired && (
             <div className="flex items-start gap-3 p-3 mb-6 rounded-lg border border-yellow-500/40 bg-yellow-500/10">
               <AlertTriangle className="w-5 h-5 shrink-0 text-yellow-400 mt-0.5" />
               <div className="text-sm">
@@ -3038,16 +3132,25 @@ export function ProfilesPage() {
             </div>
           )}
 
-          {!status?.is_authenticated ? (
+          {!account.signedIn && isMain ? (
             <LoginForm onSuccess={handleLoginSuccess} t={t} />
+          ) : !account.signedIn ? (
+            <CloudAccountForm
+              key={account.id}
+              account={account}
+              onDone={(signedIn) => {
+                if (signedIn) queryClient.removeQueries({ queryKey: ['cloudSettings', account.id] });
+                else setSelectedAccount(MAIN_ACCOUNT);
+              }}
+            />
           ) : settingsLoading ? (
             <div className="flex items-center justify-center py-16">
               <Loader2 className="w-8 h-8 text-bambu-green animate-spin" />
             </div>
           ) : settings ? (
-            <>
-            {hasPermission('cloud:auth') && <CloudSyncAccounts />}
             <CloudProfilesView
+              key={account.id}
+              accountId={account.id}
               settings={settings}
               lastSyncTime={lastSyncTime}
               onRefresh={() => refetchSettings()}
@@ -3056,7 +3159,6 @@ export function ProfilesPage() {
               hasPermission={hasPermission}
               t={t}
             />
-            </>
           ) : (
             <div className="text-center py-16">
               <p className="text-bambu-gray mb-4">{t('profiles.failedToLoad')}</p>

@@ -38,6 +38,7 @@ from backend.app.schemas.cloud import (
     CloudVerifyRequest,
     FirmwareUpdateInfo,
     FirmwareUpdatesResponse,
+    PresetCopyOut,
     SlicerSetting,
     SlicerSettingCreate,
     SlicerSettingDeleteResponse,
@@ -68,8 +69,8 @@ from backend.app.services.bambu_cloud_credentials import (
     is_cloud_token_invalid,
     mark_cloud_token_invalid,
 )
+from backend.app.services.cloud_accounts import MAIN, find_copies, get_account, open_account, visible_accounts
 from backend.app.services.cloud_preset_refs import retarget_cloud_preset, retarget_spoolman_spools
-from backend.app.services.cloud_preset_sync import follow_source, forget_source, sync_in_background
 from backend.app.utils.cloud_base_presets import CLOUD_BASE_PRESETS
 from backend.app.utils.filament_ids import filament_id_to_setting_id
 from backend.app.utils.filament_names import BUILTIN_FILAMENT_NAMES
@@ -387,6 +388,16 @@ async def build_authenticated_cloud(db: AsyncSession, user: User | None) -> Bamb
     return cloud
 
 
+async def _cloud_of(db: AsyncSession, user: User | None, account: int) -> BambuCloudService | None:
+    """The cloud client of the main account (``MAIN``) or of a further one."""
+    if account == MAIN:
+        return await build_authenticated_cloud(db, user)
+    further = await get_account(db, user, account)
+    if further is None:
+        raise HTTPException(status_code=404, detail="Account not found")
+    return open_account(further)
+
+
 @router.get("/status", response_model=CloudAuthStatus)
 async def get_auth_status(
     db: AsyncSession = Depends(get_db, scope="function"),
@@ -585,15 +596,16 @@ async def logout(
 @router.get("/settings", response_model=SlicerSettingsResponse)
 async def get_slicer_settings(
     version: str = _SLICER_API_VERSION,
+    account: int = MAIN,
     db: AsyncSession = Depends(get_db, scope="function"),
     current_user: User | None = cloud_caller(Permission.CLOUD_AUTH),
 ):
     """
     Get all slicer settings (filament, printer, process presets).
 
-    Requires authentication.
+    Requires authentication. ``account`` is a further cloud account's id.
     """
-    cloud = await build_authenticated_cloud(db, current_user)
+    cloud = await _cloud_of(db, current_user, account)
     if cloud is None or not cloud.is_authenticated:
         raise HTTPException(status_code=401, detail="Not authenticated")
 
@@ -648,11 +660,12 @@ async def get_slicer_settings(
         # This list is the user's own: each custom filament preset in it is
         # theirs, so a tag read, which acts for nobody, looks it up with their
         # sign-in (#3514). Its filament id comes with it.
-        # Never at the cost of the list itself.
+        # Never at the cost of the list itself. Not for a further account: the
+        # lookup signs in to the main one, which does not have the preset.
         try:
             from backend.app.services.slicer_filament_resolver import remember_preset
 
-            for preset in result.filament:
+            for preset in result.filament if account == MAIN else []:
                 base = (preset.setting_id or "").split("_")[0]
                 if preset.is_custom and base.startswith(("PFUS", "PFCN")):
                     await remember_preset(
@@ -681,6 +694,7 @@ async def get_slicer_settings(
 @router.get("/settings/{setting_id}")
 async def get_setting_detail(
     setting_id: str,
+    account: int = MAIN,
     db: AsyncSession = Depends(get_db, scope="function"),
     current_user: User | None = cloud_caller(Permission.CLOUD_AUTH),
 ):
@@ -689,7 +703,7 @@ async def get_setting_detail(
 
     Returns the full preset configuration.
     """
-    cloud = await build_authenticated_cloud(db, current_user)
+    cloud = await _cloud_of(db, current_user, account)
     if cloud is None or not cloud.is_authenticated:
         raise HTTPException(status_code=401, detail="Not authenticated")
 
@@ -705,6 +719,34 @@ async def get_setting_detail(
         raise HTTPException(status_code=502, detail=str(e))
     finally:
         await cloud.close()
+
+
+@router.get("/settings/{setting_id}/copies", response_model=list[PresetCopyOut])
+async def get_setting_copies(
+    setting_id: str,
+    account: int = MAIN,
+    db: AsyncSession = Depends(get_db, scope="function"),
+    current_user: User | None = cloud_caller(Permission.CLOUD_AUTH),
+):
+    """What the caller's other accounts have under this preset's type and name."""
+    source = await _cloud_of(db, current_user, account)
+    if source is None or not source.is_authenticated:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    others: dict[int, BambuCloudService] = {}
+    try:
+        if account != MAIN and (main := await build_authenticated_cloud(db, current_user)) is not None:
+            others[MAIN] = main
+        for further in (await db.execute(visible_accounts(current_user))).scalars():
+            if further.id != account:
+                others[further.id] = open_account(further)
+        return await find_copies(others, await source.get_setting_detail(setting_id))
+    except BambuCloudAuthError:
+        raise HTTPException(status_code=401, detail="Authentication expired")
+    except BambuCloudError as e:
+        raise HTTPException(status_code=502, detail=str(e))
+    finally:
+        for cloud in (source, *others.values()):
+            await cloud.close()
 
 
 @router.get("/filaments", response_model=list[SlicerSetting])
@@ -1105,11 +1147,6 @@ async def _follow_cloud_preset(db: AsyncSession, old_id: str, new_id: str, new_n
         await db.rollback()
         logger.exception("Cloud preset %s is now %s, but its stored references could not be moved", old_id, new_id)
     try:
-        await follow_source(db, old_id, new_id)
-    except Exception:
-        await db.rollback()
-        logger.exception("Cloud preset %s is now %s, but its copies no longer follow it", old_id, new_id)
-    try:
         await retarget_spoolman_spools(db, old_id, new_id, new_name)
     except Exception:
         # Spoolman is down or refused: those spools keep the old id until
@@ -1127,6 +1164,7 @@ def _drop_cached_cloud_presets() -> None:
 @router.post("/settings")
 async def create_setting(
     request: SlicerSettingCreate,
+    account: int = MAIN,
     db: AsyncSession = Depends(get_db, scope="function"),
     current_user: User | None = cloud_caller(Permission.CLOUD_AUTH),
 ):
@@ -1138,7 +1176,7 @@ async def create_setting(
 
     Type should be: 'filament', 'print', or 'printer'
     """
-    cloud = await build_authenticated_cloud(db, current_user)
+    cloud = await _cloud_of(db, current_user, account)
     if cloud is None or not cloud.is_authenticated:
         raise HTTPException(status_code=401, detail="Not authenticated")
 
@@ -1167,6 +1205,7 @@ async def create_setting(
 async def update_setting(
     setting_id: str,
     request: SlicerSettingUpdate,
+    account: int = MAIN,
     db: AsyncSession = Depends(get_db, scope="function"),
     current_user: User | None = cloud_caller(Permission.CLOUD_AUTH),
 ):
@@ -1175,7 +1214,7 @@ async def update_setting(
 
     Updates the preset's name and/or settings on Bambu Cloud.
     """
-    cloud = await build_authenticated_cloud(db, current_user)
+    cloud = await _cloud_of(db, current_user, account)
     if cloud is None or not cloud.is_authenticated:
         raise HTTPException(status_code=401, detail="Not authenticated")
 
@@ -1184,17 +1223,12 @@ async def update_setting(
             setting_id=setting_id,
             name=request.name,
             setting=request.setting,
+            base_id=request.base_id,
         )
         # The edit is a new copy under a new id (#3930): the cached lists and
         # the pipelines and AMS slot mappings that named the old id follow it.
         _drop_cached_cloud_presets()
-        new_id = data.get("setting_id") or ""
-        await _follow_cloud_preset(db, setting_id, new_id, data.get("name"))
-        # Copying to the other accounts must not hold up or fail the edit.
-        spawn_background_task(
-            sync_in_background(current_user.id if current_user is not None else None, new_id or setting_id),
-            name="cloud-preset-sync",
-        )
+        await _follow_cloud_preset(db, setting_id, data.get("setting_id") or "", data.get("name"))
         return data
     except BambuCloudUpdateFailed as e:
         # The old preset was deleted and the new copy refused. Restored from the
@@ -1218,6 +1252,7 @@ async def update_setting(
 @router.delete("/settings/{setting_id}", response_model=SlicerSettingDeleteResponse)
 async def delete_setting(
     setting_id: str,
+    account: int = MAIN,
     db: AsyncSession = Depends(get_db, scope="function"),
     current_user: User | None = cloud_caller(Permission.CLOUD_AUTH),
 ):
@@ -1226,14 +1261,13 @@ async def delete_setting(
 
     Removes the preset from Bambu Cloud. This cannot be undone.
     """
-    cloud = await build_authenticated_cloud(db, current_user)
+    cloud = await _cloud_of(db, current_user, account)
     if cloud is None or not cloud.is_authenticated:
         raise HTTPException(status_code=401, detail="Not authenticated")
 
     try:
         result = await cloud.delete_setting(setting_id)
         _drop_cached_cloud_presets()
-        await forget_source(db, setting_id)
         return SlicerSettingDeleteResponse(
             success=result.get("success", True),
             message=result.get("message", "Setting deleted"),
